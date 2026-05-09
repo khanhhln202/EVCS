@@ -50,10 +50,14 @@ namespace EVCS.Services.Implementations
             };
             _db.Payments.Add(payment);
 
-            var amountInCents = (long)(booking.DepositAmount * 100);
+            // Stripe expects the amount in the currency's smallest unit. For
+            // zero-decimal currencies (e.g. VND, JPY, KRW) the amount must NOT
+            // be multiplied by 100; doing so over-charges the customer 100x.
+            var stripeAmount = StripeAmountConverter.ToMinorUnits(
+                booking.DepositAmount, payment.Currency);
             var options = new PaymentIntentCreateOptions
             {
-                Amount = amountInCents,
+                Amount = stripeAmount,
                 Currency = payment.Currency.ToLower(),
                 AutomaticPaymentMethods = new PaymentIntentAutomaticPaymentMethodsOptions
                 {
@@ -82,7 +86,7 @@ namespace EVCS.Services.Implementations
                 PaymentId = payment.Id,
                 ClientSecret = paymentIntent.ClientSecret,
                 PublishableKey = _publishableKey,
-                Amount = amountInCents,
+                Amount = stripeAmount,
                 Currency = payment.Currency
             };
         }
