@@ -37,11 +37,14 @@ namespace EVCS.Services.Implementations
 
             foreach (var port in ports)
             {
-                // Check if port has active booking or session
+                // Check if port has active booking or session.
+                // Pending bookings (waiting for payment) must also block availability,
+                // otherwise concurrent users can both create bookings for the same slot
+                // and both end up Confirmed once their payments succeed (double-booking).
                 var hasActiveBooking = await _db.Bookings.AnyAsync(b =>
                     b.ConnectorPortId == port.Id &&
                     !b.IsDeleted &&
-                    b.Status == BookingStatus.Confirmed &&
+                    (b.Status == BookingStatus.Pending || b.Status == BookingStatus.Confirmed) &&
                     b.StartAtUtc <= now &&
                     b.EndAtUtc >= now);
 
@@ -87,11 +90,14 @@ namespace EVCS.Services.Implementations
                 endAtUtc = now.AddMinutes(policy.QuickHoldMinutes);
                 depositAmount = policy.QuickHoldFee;
 
-                // Check port available NOW
+                // Check port available NOW.
+                // Treat Pending bookings as conflicting too: they hold the slot until
+                // their payment expires, and ignoring them allows two drivers to both
+                // create bookings for the same port and both reach Confirmed.
                 var hasConflict = await _db.Bookings.AnyAsync(b =>
                     b.ConnectorPortId == request.PortId &&
                     !b.IsDeleted &&
-                    b.Status == BookingStatus.Confirmed &&
+                    (b.Status == BookingStatus.Pending || b.Status == BookingStatus.Confirmed) &&
                     b.StartAtUtc <= now &&
                     b.EndAtUtc >= now);
 
@@ -120,11 +126,14 @@ namespace EVCS.Services.Implementations
                 if (startAtUtc <= now.AddMinutes(5))
                     throw new InvalidOperationException("START_TIME_TOO_SOON");
 
-                // Check overlap with existing bookings
+                // Check overlap with existing bookings.
+                // Pending bookings must be considered conflicting; otherwise two drivers
+                // booking the same slot in parallel can both create Pending bookings
+                // and, after both pay, end up with two Confirmed bookings overlapping.
                 var hasConflict = await _db.Bookings.AnyAsync(b =>
                     b.ConnectorPortId == request.PortId &&
                     !b.IsDeleted &&
-                    b.Status == BookingStatus.Confirmed &&
+                    (b.Status == BookingStatus.Pending || b.Status == BookingStatus.Confirmed) &&
                     b.StartAtUtc < endAtUtc &&
                     b.EndAtUtc > startAtUtc);
 
@@ -425,12 +434,15 @@ namespace EVCS.Services.Implementations
             var policy = await _db.BookingPolicies.FirstOrDefaultAsync();
             if (policy == null) return Array.Empty<AvailableSlotDto>();
 
+            // Include Pending bookings so the UI does not surface a slot as available
+            // while another driver is mid-checkout for it. Otherwise the second driver
+            // gets TIME_SLOT_OCCUPIED on submit, or worse, both end up Confirmed.
             var existingBookings = await _db.Bookings
                 .AsNoTracking()
                 .Where(b =>
                     b.ConnectorPortId == portId &&
                     !b.IsDeleted &&
-                    b.Status == BookingStatus.Confirmed &&
+                    (b.Status == BookingStatus.Pending || b.Status == BookingStatus.Confirmed) &&
                     b.StartAtUtc < toUtc &&
                     b.EndAtUtc > fromUtc)
                 .OrderBy(b => b.StartAtUtc)
