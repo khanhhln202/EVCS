@@ -110,13 +110,21 @@ namespace EVCS.Services.Implementations
             payment.PaidAtUtc = DateTime.UtcNow;
             payment.RawPayloadJson = paymentIntent.ToJson(); 
 
-           
+            // Confirm the booking only if it is still awaiting payment.
+            // If the booking has already been Cancelled (by the user, by the
+            // PaymentExpirationService background job, or by an admin) we must NOT
+            // silently flip it back to Confirmed — doing so would resurrect a
+            // cancelled booking, potentially double-booking a slot that was already
+            // freed and re-reserved by another driver, while leaving the customer
+            // charged for a booking they no longer own. In that case we still mark
+            // the payment as Paid so admins can reconcile and refund out-of-band.
             if (payment.BookingId.HasValue)
             {
                 var booking = await _db.Bookings.FindAsync(new object[] { payment.BookingId.Value }, cancellationToken);
-                if (booking != null)
+                if (booking != null && booking.Status == BookingStatus.Pending)
                 {
                     booking.Status = BookingStatus.Confirmed;
+                    booking.UpdatedAt = DateTime.UtcNow;
                 }
             }
 
